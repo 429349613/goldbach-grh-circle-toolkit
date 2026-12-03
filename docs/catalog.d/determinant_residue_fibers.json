@@ -1,0 +1,11 @@
+{
+  "id": "determinant_residue_fibers",
+  "kind": "cli",
+  "stage": "verify",
+  "summary": "精确计数固定行列式的四元同余类，在模数和移位不互素时计算条件密度与提升数。",
+  "path": "scripts/determinant_residue_fibers.py",
+  "argv": ["python", "scripts/determinant_residue_fibers.py", "--help"],
+  "requires": "Python 3.10+ standard library",
+  "output": "JSON with integer counts and an exact rational conditional share.",
+  "references": ["docs/attribution.d/DeterminantResidueFibers.md"]
+}
