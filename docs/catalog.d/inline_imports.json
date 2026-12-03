@@ -1,0 +1,23 @@
+{
+  "id": "inline_imports",
+  "kind": "cli",
+  "stage": "assemble",
+  "summary": "把交付文件 import 的社区模块按依赖顺序内联成只 import Mathlib（或 --keep 指定前缀）的单文件：每个模块包进 section 隔离 open/variable/set_option，补齐未闭合的 noncomputable section，重名 private 声明按模块改名；绕开 16 个社区模块上限，配合 prune_decls 压到 2 MiB 以内",
+  "path": "scripts/inline_imports.py",
+  "argv": [
+    "python",
+    "scripts/inline_imports.py",
+    "work/Delivery.lean",
+    "--src",
+    "<goldbach-proofs>/lean",
+    "-o",
+    "work/Delivery.flat.lean"
+  ],
+  "requires": "goldbach-proofs 的 lean/ 源码目录；不内联的前缀用 --keep（默认 Mathlib，GRH 库可加 --keep Main --keep New）",
+  "output": "flattened .lean via -o; module count, kept imports and size on stdout",
+  "references": [
+    "docs/attribution.d/inline_imports.md",
+    "tests/test_inline_imports.py",
+    "scripts/prune_decls.py"
+  ]
+}

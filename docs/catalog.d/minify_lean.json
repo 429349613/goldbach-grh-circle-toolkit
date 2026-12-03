@@ -1,0 +1,25 @@
+{
+  "id": "minify_lean",
+  "kind": "cli",
+  "stage": "assemble",
+  "summary": "交付文件体积压缩：删注释与文档注释、把本文件自有定理（theorem）改成短名、对全限定的外部常量自动生成 open … renaming 短别名（手工技巧的自动化）；根定理源码块逐字节保留（冻结命题按文本比对），其中提到的名字不改；重编后核对根定理类型哈希与公理不变",
+  "path": "scripts/minify_lean.py",
+  "argv": [
+    "python",
+    "scripts/minify_lean.py",
+    "work/Delivery.pruned.lean",
+    "--root",
+    "Conjectures.Cuts.TaskXXXX",
+    "--project",
+    "<goldbach-proofs>/lean",
+    "-o",
+    "work/Delivery.min.lean"
+  ],
+  "requires": "goldbach-proofs 的 lean/ 工程（已构建 .lake）；建议先跑 prune_decls.py",
+  "output": "minified .lean via -o; byte sizes and root check on stdout",
+  "references": [
+    "docs/attribution.d/minify_lean.md",
+    "tests/test_minify_lean.py",
+    "scripts/prune_decls.py"
+  ]
+}

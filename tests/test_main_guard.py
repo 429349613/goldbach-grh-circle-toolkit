@@ -35,6 +35,8 @@ AXIOM = "ax" + "iom"
 UNSAFE = "uns" + "afe"
 IMPLEMENTED_BY = "implemented_" + "by"
 EXTERN = "ex" + "tern"
+NATIVE = "nat" + "ive"
+BV_DECIDE = "bv_" + "decide"
 
 # A lowercase 40-hex ref, i.e. the only form the guard accepts as pinned.
 PINNED_SHA = "11d5960a326750d5838078e36cf38b85af677262"
@@ -182,6 +184,8 @@ class LeanSoundnessTest(GuardTestCase):
             (UNSAFE, f"{UNSAFE} def f : Nat := 0\n"),
             (EXTERN, f"{EXTERN} def g : Nat\n"),
             (IMPLEMENTED_BY, f"@[{IMPLEMENTED_BY} foo] theorem t : True := trivial\n"),
+            (NATIVE, f"theorem t : 10 + 10 = 20 := by decide +{NATIVE}\n"),
+            (BV_DECIDE, f"theorem t : True := by {BV_DECIDE}\n"),
         ]
         for token, source in cases:
             rel = "lean/GoldbachCircleToolkit/Tok.lean"

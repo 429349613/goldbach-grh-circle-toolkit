@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Searchable index of the importable lemmas on goldbach-proofs main (standard library only).
+"""Searchable index of importable Lean lemmas (standard library only).
+
+It indexes either a goldbach-proofs checkout (the desk) or a checkout of this
+toolkit; `build` detects which one it was given (`--include` overrides it).
 
 Desk proofs may import accepted community modules (`Conjectures.*`) and the GRH
 library (`Main`, `New.*`), but there is no way to search them: 100,000+ public
 theorems in 6,000+ files, mixed with cut assumptions, refutations and vacuous
-statements. This tool indexes every public theorem with:
+statements. On the toolkit side, new kits keep restating results that are
+already on main under another name or another formulation. This tool indexes
+every public theorem with:
 
 * its full name, module, `import` line and permalink;
 * what kind of result it is: theorem, refutation (`¬ …`), cut (its premises are
@@ -19,18 +24,25 @@ statements. This tool indexes every public theorem with:
 
 Usage:
   lemma_index.py build ROOT [--out lemma-index.json.gz] [--commit SHA]
-      index a goldbach-proofs checkout (about a minute)
+                            [--include auto|desk|toolkit|ROOT,ROOT,...] [--repo-url URL]
+      index a goldbach-proofs checkout (about two minutes) or a toolkit checkout (seconds)
   lemma_index.py search INDEX [--uses NAME ...] [--text REGEX] [--name REGEX]
                               [--kinds theorem,refutation] [--no-grh] [--max-kb N]
                               [--unbounded] [--limit N] [--json]
       find lemmas; ranked by: unbounded first, then most-imported module, then cheapest import
+  lemma_index.py related INDEX (--statement TEXT | --name NAME | --file DRAFT.lean | --keys NAME ...)
+                               [--defs] [--limit N] [--min-score X] [--exclude REGEX] [--json]
+      existing theorems that use the same concepts as a draft, however it is phrased
   lemma_index.py canonical INDEX (--name FULLNAME | --statement TEXT)
       every copy of one statement, cheapest public copy first
   lemma_index.py stats INDEX
       totals, most-imported modules, re-proved statements, private lemmas worth publishing
 
-The index matches text and constants, not meaning: unlike `exact?` it does not
-recognise a restated result. Import cost is measured in source bytes, not seconds.
+`search` and `canonical` match text and constants. `related` compares the
+constants and definitions two statements use, so it also finds a result restated
+with other variable names, another range type or a renamed definition; it still
+does not prove anything equal (`exact?` does). Import cost is measured in source
+bytes, not seconds.
 """
 
 from __future__ import annotations
@@ -47,17 +59,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_statements as A  # noqa: E402
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 DEFAULT_REPO_URL = "https://github.com/CGandGameEngineLearner/goldbach-proofs"
+TOOLKIT_REPO_URL = "https://github.com/goldbach-proofs-resources/goldbach-grh-circle-toolkit"
 DEFAULT_INCLUDE = ("Conjectures.", "Main", "New.")
+TOOLKIT_INCLUDE = ("GoldbachCircleToolkit.", "TwistedPrimeSumGRH.", "Examples", "Examples.")
+PROFILES = {"desk": (DEFAULT_INCLUDE, DEFAULT_REPO_URL), "toolkit": (TOOLKIT_INCLUDE, TOOLKIT_REPO_URL)}
 GRH_MODULES = ("Main", "New.")
+DEF_TEXT_MAX = 2000  # characters of a definition's body kept for `related`
 KINDS = ("theorem", "refutation", "cut", "vacuous")
 
 DECL = re.compile(
     r"(?m)^[ \t]*(?:@\[[^\]]*\][ \t]*)*"
     r"((?:(?:private|protected|noncomputable|unsafe|nonrec|partial)[ \t]+)*)"
     r"(theorem|lemma|def|abbrev|structure|inductive|class|opaque|instance)[ \t]+([^\s:(\[{]+)")
-SCOPE = re.compile(r"(?m)^[ \t]*(?:noncomputable[ \t]+|private[ \t]+|public[ \t]+)?(namespace|section|end)\b[ \t]*([^\s-]*)")
+SCOPE = re.compile(r"(?m)^[ \t]*(?:noncomputable[ \t]+|private[ \t]+|public[ \t]+)?(namespace|section|mutual|end)\b[ \t]*([^\s-]*)")
 IMPORT = re.compile(r"(?m)^import\s+(\S+)")
 IDENT = re.compile(r"[A-Za-z_][\w'.]*[\w']|[A-Za-z_]")
 KEYWORDS = {"fun", "let", "have", "show", "from", "by", "in", "if", "then", "else", "match",
@@ -105,6 +121,30 @@ def discover_modules(root):
 def is_included(mod, include):
     """`include` entries ending in `.` are prefixes; the others are exact names."""
     return any(mod.startswith(i) if i.endswith(".") else mod == i for i in include)
+
+
+def detect_profile(root):
+    """`desk` for a goldbach-proofs checkout, `toolkit` for a checkout of this repository."""
+    lean = Path(root) / "lean"
+    if (lean / "Conjectures").is_dir():
+        return "desk"
+    if (lean / "GoldbachCircleToolkit").is_dir() or (lean / "TwistedPrimeSumGRH").is_dir():
+        return "toolkit"
+    return "desk"
+
+
+def resolve_include(spec, root):
+    """(profile, include roots) for `--include`: `auto` (the default), a profile name,
+    or comma-separated module roots (`Foo.` is a prefix, `Bar` an exact module)."""
+    spec = (spec or "auto").strip()
+    if spec == "auto":
+        spec = detect_profile(root)
+    if spec in PROFILES:
+        return spec, PROFILES[spec][0]
+    roots = tuple(r.strip() for r in spec.split(",") if r.strip())
+    if not roots:
+        raise SystemExit("--include: give auto, desk, toolkit or a comma-separated list of module roots")
+    return "custom", roots
 
 
 def git_commit(root):
@@ -301,12 +341,20 @@ def blank_comments(src):
 
 
 def scan_module(mod, src):
-    """Declarations of one module: dicts with name, kind, private, line, statement."""
+    """Declarations of one module: dicts with name, kind, private, line, statement;
+    plus the short names of the definitions, structures and classes the file declares."""
+    decls, local_defs, _ = scan_module_defs(mod, src)
+    return decls, local_defs
+
+
+def scan_module_defs(mod, src):
+    """`scan_module`, plus the file's definitions: dicts with name, kind, private, line
+    and text (the header and at most DEF_TEXT_MAX characters of the body)."""
     clean = blank_comments(src)
     events = [(m.start(), "scope", m.group(1), m.group(2)) for m in SCOPE.finditer(clean)]
     events += [(m.start(), "decl", m) for m in DECL.finditer(clean)]
     events.sort(key=lambda e: e[0])
-    stack, decls, local_defs = [], [], set()
+    stack, decls, local_defs, defs = [], [], set(), []
     line_starts = [0] + [i + 1 for i, c in enumerate(clean) if c == "\n"]
 
     def line_of(pos):
@@ -319,33 +367,39 @@ def scan_module(mod, src):
                 hi = mid - 1
         return lo + 1
 
-    for ev in events:
+    for k, ev in enumerate(events):
         if ev[1] == "scope":
             kw, arg = ev[2], ev[3]
             if kw == "namespace" and arg:
                 stack.append(("ns", arg))
             elif kw == "section":
                 stack.append(("sec", arg))
+            elif kw == "mutual":  # its `end` must not close the enclosing namespace
+                stack.append(("mut", ""))
             elif kw == "end" and stack:
                 stack.pop()
             continue
         m = ev[2]
         mods, kind, name = m.group(1), m.group(2), m.group(3)
         short = name.split(".")[-1]
-        if kind not in ("theorem", "lemma"):
-            if kind != "instance":
-                local_defs.add(short)
-            continue
         if name.startswith("_root_."):
             full = name[len("_root_."):]
         else:
-            full = ".".join([a for k, a in stack if k == "ns"] + [name])
+            full = ".".join([a for k2, a in stack if k2 == "ns"] + [name])
+        if kind not in ("theorem", "lemma"):
+            if kind != "instance":
+                local_defs.add(short)
+                nxt = events[k + 1][0] if k + 1 < len(events) else len(clean)
+                defs.append({"name": full, "kind": kind, "private": "private" in mods,
+                             "line": line_of(m.start()),
+                             "text": " ".join(clean[m.end():min(nxt, m.end() + DEF_TEXT_MAX)].split())})
+            continue
         j = A.statement_end(clean, m.end())
         if j < 0:
             continue
         decls.append({"name": full, "private": "private" in mods, "line": line_of(m.start()),
                       "statement": " ".join(clean[m.end():j].split())})
-    return decls, local_defs
+    return decls, local_defs, defs
 
 
 def classify(decl, mod, local_defs):
@@ -374,7 +428,16 @@ def classify(decl, mod, local_defs):
     return kind, tags, used, local, rng, concl
 
 
-def build(root, include=DEFAULT_INCLUDE, commit=None):
+def build(root, include=None, commit=None, profile=None, repo_url=None):
+    """Index the modules of `root` named by `include` (default: the roots of `profile`,
+    which is detected from the checkout when not given)."""
+    root = Path(root)
+    if profile is None:
+        profile = detect_profile(root) if include is None else "custom"
+    if include is None:
+        include = PROFILES.get(profile, PROFILES["desk"])[0]
+    if repo_url is None:
+        repo_url = PROFILES.get(profile, PROFILES["desk"])[1]
     paths = discover_modules(root)
     texts, imports = {}, {}
 
@@ -412,20 +475,23 @@ def build(root, include=DEFAULT_INCLUDE, commit=None):
         return out
 
     importers = Counter(i for m in texts for i in set(imports[m]))
+    size = {m: len(t.encode()) for m, t in texts.items()}
     lean = (root / "lean").resolve()
-    modules, decls = [], []
+    position = {mod: mi for mi, mod in enumerate(indexed)}
+    modules, decls, defs = [], [], []
     for mi, mod in enumerate(indexed):
         c = closure(mod)
         modules.append({
             "name": mod,
             "path": paths[mod].resolve().relative_to(lean.parent).as_posix(),
-            "bytes": len(texts[mod].encode()),
+            "bytes": size[mod],
             "closure_modules": len(c),
-            "closure_bytes": len(texts[mod].encode()) + sum(len(texts[x].encode()) for x in c),
+            "closure_bytes": size[mod] + sum(size[x] for x in c),
             "grh": any(x == "Main" or x.startswith("New.") for x in c) or mod.startswith(GRH_MODULES),
             "importers": importers.get(mod, 0),
+            "imports": sorted({position[x] for x in imports[mod] if x in position}),
         })
-        ds, local_defs = scan_module(mod, texts[mod])
+        ds, local_defs, dfs = scan_module_defs(mod, texts[mod])
         for d in ds:
             rec = {"name": d["name"], "module": mi, "line": d["line"], "private": d["private"],
                    "statement": d["statement"]}
@@ -435,9 +501,17 @@ def build(root, include=DEFAULT_INCLUDE, commit=None):
                             "ranges": [[v, lo, hi] for v, lo, hi in rng], "concl": concl})
             else:
                 rec["local_defs"] = sorted(set(used_names(d["statement"])) & local_defs)
+                concl = split_statement(d["statement"])[0]
+            rec["feats"] = statement_features(d["statement"], concl)
             decls.append(rec)
-    return {"version": INDEX_VERSION, "commit": commit or git_commit(root),
-            "modules": modules, "decls": decls}
+        for d in dfs:
+            feats, unfold = def_features(d["text"], d["name"])
+            defs.append({"name": d["name"], "module": mi, "line": d["line"], "private": d["private"],
+                         "kind": d["kind"], "signature": def_signature(d["text"]),
+                         "feats": feats, "unfold": unfold})
+    return {"version": INDEX_VERSION, "commit": commit or git_commit(root), "profile": profile,
+            "include": list(include), "repo_url": repo_url,
+            "modules": modules, "decls": decls, "defs": defs}
 
 
 def save(index, out):
@@ -514,8 +588,9 @@ def rank_key(d, m, in_concl=True, short_hit=False):
             bool(d.get("ranges")), not short_hit, -m["importers"], m["closure_bytes"], -d["line"])
 
 
-def permalink(index, m, line, repo_url=DEFAULT_REPO_URL):
+def permalink(index, m, line, repo_url=None):
     ref = index.get("commit") or "main"
+    repo_url = repo_url or index.get("repo_url") or DEFAULT_REPO_URL
     return f"{repo_url}/blob/{ref}/{m['path']}#L{line}"
 
 
@@ -531,7 +606,7 @@ def describe(index, d, width=200):
             f"{', pulls in GRH Main/New' if m['grh'] else ''}; imported by {m['importers']} modules")
     stmt = d["statement"] if len(d["statement"]) <= width else d["statement"][:width] + " …"
     hint = ""
-    if "RH" in d.get("tags", []) or "GRH" in d.get("tags", []):
+    if index.get("profile", "desk") == "desk" and ("RH" in d.get("tags", []) or "GRH" in d.get("tags", [])):
         hint = ("\n    note: the hypothesis is proved on main (`riemannHypothesis`, `LFunction_eq_zero_re` "
                 "in `Main`); importing Main puts the proof in the GRH lane")
     return (f"{d['name']}  [{'; '.join(bits)}]\n"
@@ -586,15 +661,577 @@ def stats(index, top=10):
 
 
 # ---------------------------------------------------------------------------
+# Related results: overlap in the concepts two statements use
+#
+# A statement is reduced to the set of constants it mentions ("features"), with
+# notation and dot notation read as the constant they stand for (`Λ`, `∑`,
+# `q.primeFactors.card`), variable names dropped and namespaces ignored, so
+# `Nat.Coprime k q` and `k.Coprime q` agree. A feature found in the conclusion
+# weighs twice as much as one found only in a hypothesis, and each feature is
+# weighted by how rare it is in the index (inverse document frequency).
+# Definitions are unfolded two levels: a statement about `poly` also mentions
+# what `poly` is built from (`phase`, then `exp`, `pi`, `I`), at half weight
+# per level, so two kits that define the same object under different names
+# still meet. Words of the theorem name and of the definitions it uses add a
+# smaller second signal. The score is the weighted Jaccard overlap of the
+# feature weights (shared weight over total weight, so one rare constant in
+# common is not enough), mixed with the cosine of the name words.
+
+SYMBOL_FEATURES = tuple((re.compile(p), f) for p, f in (
+    (r"∑'", "tsum"), (r"∑(?!')", "sum"), (r"∏'", "tprod"), (r"∏(?!')", "prod"),
+    (r"∫⁻", "lintegral"), (r"∫(?!⁻)", "integral"), (r"√", "sqrt"), (r"‖", "norm"),
+    (r"(?<!\|)\|(?!\|)", "abs"), (r"∣", "dvd"), (r"⌊", "floor"), (r"⌈", "ceil"),
+    (r"⁻¹", "inv"), (r"•", "smul"), (r"ˣ", "units"), (r"≡|\[Z?MOD", "modeq"),
+    (r"\^", "pow"), (r"%", "mod"), (r"∘", "comp")))
+# One-letter identifiers that stand for a constant when they are not bound.
+LETTER_FEATURES = {"Λ": "vonmangoldt", "μ": "moebius", "φ": "totient", "ω": "carddistinctfactors",
+                   "Ω": "cardfactors", "σ": "sigma", "ζ": "riemannzeta", "π": "pi", "ψ": "psi",
+                   "θ": "theta", "ϑ": "theta", "I": "complex.i",
+                   "ℕ": "ℕ", "ℤ": "ℤ", "ℚ": "ℚ", "ℝ": "ℝ", "ℂ": "ℂ"}
+FEATURE_ALIASES = {"real": "ℝ", "nat": "ℕ", "int": "ℤ", "rat": "ℚ", "complex": "ℂ",
+                   "cexp": "exp", "rexp": "exp", "nnreal": "ℝ≥0"}
+# Keywords and tactic names that can appear in a definition body.
+FEATURE_STOP = KEYWORDS | {
+    "def", "where", "noncomputable", "private", "protected", "open", "scoped", "namespace", "section",
+    "end", "instance", "structure", "class", "inductive", "abbrev", "variable", "universe", "calc",
+    "this", "exact", "simp", "rw", "intro", "intros", "apply", "refine", "omega", "linarith", "nlinarith",
+    "ring", "norm_num", "decide", "rfl", "constructor", "use", "obtain", "rcases", "rintro", "cases",
+    "induction", "positivity", "field_simp", "push_cast", "exact_mod_cast", "simpa", "unfold",
+    "classical", "infer_instance", "inferInstance", "gcongr", "congr", "ext", "funext", "specialize",
+    "by_cases", "contradiction", "exfalso", "trivial", "aesop", "tauto", "linear_combination",
+    "norm_cast", "subst", "change", "sorry", "only", "using", "rwa", "simp_all", "dsimp", "split_ifs",
+    "interval_cases", "push_neg", "nth_rewrite", "nth_rw", "set", "lift", "mono", "filter_upwards",
+    "conv", "deriving", "Repr", "DecidableEq", "else", "then", "if", "mut", "return", "for", "unless"}
+WORD_STOP = {"of", "eq", "le", "lt", "ge", "gt", "ne", "iff", "and", "or", "the", "to", "is", "at", "on",
+             "in", "mk", "def", "aux", "demo", "thm", "lemma", "theorem", "apply", "self", "coe"}
+# Mathlib constants are not in the index, so a few standard reformulations are
+# unfolded by hand: the additive character written with `fourier` or `exp`, unit
+# residues written `(ZMod q)ˣ` or as a coprimality filter, `Icc`/`Ico` ranges
+# against `range`, `HasSum` against `∑'`, ω(q) against `q.primeFactors.card`.
+MATHLIB_UNFOLD = {
+    "fourier": ("exp", "pi", "complex.i"), "fouriercoeff": ("integral", "exp", "pi", "complex.i"),
+    "fourierchar": ("exp", "pi", "complex.i"), "stdaddchar": ("exp", "pi", "complex.i", "zmod"),
+    "units": ("coprime",), "coprime": ("gcd",), "iscoprime": ("coprime", "gcd"),
+    "icc": ("range",), "ico": ("range",), "ioc": ("range",),
+    "hassum": ("tsum",), "summable": ("tsum",), "normsq": ("norm", "pow"), "hasderivat": ("deriv",),
+    "carddistinctfactors": ("primefactors", "card"), "cardfactors": ("primefactorslist", "card"),
+}
+# Short names too generic for an equal name to mean anything.
+# Namespaces whose constants are Mathlib's: never unfolded through a project definition.
+MATHLIB_NAMESPACES = {
+    "Real", "Nat", "Int", "Rat", "Complex", "NNReal", "ENNReal", "EReal", "Finset", "Set", "Multiset",
+    "List", "Fin", "ZMod", "Function", "ArithmeticFunction", "Chebyshev", "MeasureTheory",
+    "intervalIntegral", "Filter", "Asymptotics", "Topology", "Metric", "Polynomial", "Matrix", "Module",
+    "Submodule", "Ideal", "Units", "DirichletCharacter", "MulChar", "AddChar", "Equiv", "Summable",
+    "HasSum", "HasDerivAt", "Differentiable", "DifferentiableAt", "ContinuousOn", "Continuous",
+    "Integrable", "IntervalIntegrable", "AddCircle", "LSeries", "Mathlib", "PNat", "Finsupp", "Prod",
+    "Subtype", "Option", "Classical", "Decidable", "Squarefree", "IsPrimePow", "Prime", "Irreducible",
+    "Algebra", "NumberField", "Monotone", "Antitone", "StrictMono", "MonotoneOn", "AntitoneOn",
+    "ConvexOn", "ConcaveOn", "Bool", "String", "Array", "Std", "Lean", "Order", "OrderDual", "Ordinal",
+    "Cardinal", "Fintype", "Finite", "Infinite", "Countable", "Encodable", "Zsqrtd", "GaussianInt",
+    "PadicInt", "Padic", "padicValNat", "padicValInt", "Monoid", "Group", "AddMonoid", "AddGroup",
+    "Ring", "CommRing", "Field", "LinearMap", "ContinuousLinearMap", "Basis", "InnerProductSpace",
+    "Orthonormal", "fourierCoeff", "Real.Angle", "Circle", "MeasurableSet", "Measurable", "volume"}
+GENERIC_NAMES = {"main", "key", "aux", "bound", "result", "final", "step", "helper", "basic", "simple",
+                 "test", "example", "demo", "claim", "goal", "lemma", "theorem", "spec", "this"}
+ROLE_CONCLUSION, ROLE_HYPOTHESIS = 1.0, 0.5
+UNFOLD_FACTOR, UNFOLD_DEPTH = 0.5, 2
+WORD_SHARE = 0.25
+SAME_NAME_BONUS = 0.5  # an equal short name closes half the gap to 1
+RANGE_FACTOR = 0.9  # a finite-range certificate is a weaker match for an unbounded draft
+
+_SIMPLE = re.compile(r"[^\W\d][\w'₀-₉]*")
+_TOKEN = re.compile(r"[^\W\d][\w'.₀-₉]*[\w'₀-₉]|[^\W\d]")
+_QUANT = re.compile(r"∀|∃!?|∑'?|∏'?|∫⁻?|⨆|⨅|⋃|⋂|(?<![\w'.])(?:fun|λ)(?![\w'])")
+_NAMES_ONLY = re.compile(r"\s*(?:[^\W\d][\w'₀-₉]*\s*)+")
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_HYP_NAME = re.compile(r"h[\w'₀-₉]{0,3}")  # hx, hpq, h₁: hypothesis names, never constants
+_LEMMA_NAME = re.compile(r"[a-z0-9]_[a-zA-Z]")  # snake_case: a lemma used inside a body
+
+
+def _group_names(text, out):
+    """Add the names declared by the depth-0 bracket groups `(x y : T)` of `text`."""
+    g = 0
+    while g < len(text):
+        if text[g] in "({[⦃":
+            e = A._close_of(text, g)
+            inner = text[g + 1:e]
+            names, sep, rest = inner.partition(":")
+            if sep and not rest.startswith("=") and _NAMES_ONLY.fullmatch(names):
+                out.update(names.split())
+            g = e
+        g += 1
+
+
+def _drop_groups(text):
+    out, g = [], 0
+    while g < len(text):
+        if text[g] in A.OPEN:
+            g = A._close_of(text, g) + 1
+            out.append(" ")
+            continue
+        out.append(text[g])
+        g += 1
+    return "".join(out)
+
+
+def bound_names(stmt):
+    """Variable names a statement declares: its binders and the variables of its
+    ∀, ∃, fun, ∑, ∏ and ∫ (they are not constants)."""
+    out = set()
+    _group_names(stmt[:max(_type_start(stmt) - 1, 0)], out)
+    for m in _QUANT.finditer(stmt):
+        depth, k = 0, m.end()
+        while k < len(stmt):
+            c = stmt[k]
+            if c in A.OPEN:
+                depth += 1
+            elif c in A.CLOSE:
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and (c in ",↦" or stmt.startswith("=>", k)):
+                break
+            k += 1
+        seg = stmt[m.end():k]
+        _group_names(seg, out)
+        bare = re.split(r"[:∈∉<>≤≥≠⊆=]|\bin\b", _drop_groups(seg), maxsplit=1)[0]
+        out.update(_SIMPLE.findall(bare))
+    return out
+
+
+def _token_features(tok, bound, lemma_names=True):
+    """[(feature, unfoldable)] for one identifier. A feature is unfoldable when it was
+    written as a plain name or under a namespace that is not Mathlib's, so it may be a
+    definition of the same project; notation and `Real.log`-style names never are."""
+    parts = tok.split(".")
+    if len(parts) == 1:
+        if tok in bound or tok in FEATURE_STOP or _HYP_NAME.fullmatch(tok) or re.fullmatch(r"x\d+", tok):
+            return ()
+        if len(tok) == 1:
+            return ((LETTER_FEATURES[tok], False),) if tok in LETTER_FEATURES else ()
+        if not lemma_names and _LEMMA_NAME.search(tok):
+            return ()
+        low = tok.lower()
+        return ((FEATURE_ALIASES[low], False),) if low in FEATURE_ALIASES else ((low, True),)
+    if parts[0] in bound or parts[0][:1].islower() or len(parts[0]) == 1:
+        # dot notation on a variable: `q.primeFactors.card`, `D.totient`
+        fields, local = [f for f in parts[1:] if len(f) > 1], False
+    else:
+        fields = [parts[-1] if len(parts[-1]) > 1 else ".".join(parts[-2:])]  # `Real.log`, `Complex.I`
+        local = parts[0] not in MATHLIB_NAMESPACES
+    out = []
+    for f in fields:
+        if not f or f[0].isdigit() or f in FEATURE_STOP or (not lemma_names and _LEMMA_NAME.search(f)):
+            continue
+        low = f.lower()
+        out.append((FEATURE_ALIASES[low], False) if low in FEATURE_ALIASES else (low, local))
+    return out
+
+
+def text_features(text, bound=frozenset(), unfoldable=None, lemma_names=True):
+    """The constants `text` mentions, lower-cased and without namespaces. The ones that
+    may name a project definition are also added to `unfoldable` when it is given."""
+    out = {f for pat, f in SYMBOL_FEATURES if pat.search(text)}
+    for m in _TOKEN.finditer(text):
+        tok = m.group(0)
+        if text[m.start() - 1:m.start()] == ".":
+            tok = "x." + tok  # a field of an expression: `(Finset.range n).filter`
+        for f, local in _token_features(tok, bound, lemma_names):
+            out.add(f)
+            if local and unfoldable is not None:
+                unfoldable.add(f)
+    return out
+
+
+# Relation symbols, but not the `=>` of `fun x =>`, `:=`, `<;>`, `<|` or `|>`.
+_SHAPE = re.compile(r"∫⁻?|∑'?|∏'?|‖|(?<![|<])\|(?![|>])|\^\s*\d+|\^|(?<![:<>=!])=(?![>=])|≤|≥"
+                    r"|(?<![<=-])<(?![;|=-])|(?<![=;|-])>(?!=)|≠|↔|√|∣|⁻¹|•")
+_SHAPE_NORMAL = {"≥": "≤", ">": "<"}
+
+
+def shape_features(text):
+    """Consecutive pairs of the notation a conclusion is built from, so that
+    `(∫ ‖f‖ ^ 2) = ∑ ‖a‖ ^ 2` gives `~∫‖`, `~‖^2`, `~^2=`, `~=∑`, `~∑‖`: a Parseval
+    identity looks like another Parseval identity whatever its constants are."""
+    syms = [_SHAPE_NORMAL.get(s, s) for s in (re.sub(r"\s+", "", t) for t in _SHAPE.findall(text))]
+    return {f"~{a}{b}" for a, b in zip(syms, syms[1:])}
+
+
+def statement_features(stmt, concl=None):
+    """[conclusion features, features found only in the hypotheses, the features that
+    may name a project definition] of a statement. The conclusion also carries its
+    shape features (see `shape_features`)."""
+    if concl is None:
+        concl = split_statement(stmt)[0]
+    bound, unfold = bound_names(stmt), set()
+    c = text_features(stmt[concl:], bound, unfold) | shape_features(stmt[concl:])
+    return [sorted(c), sorted(text_features(stmt[:concl], bound, unfold) - c), sorted(unfold)]
+
+
+def def_signature(text, width=240):
+    """A definition's header: its text up to the depth-0 `:=` (or `where`, `|`)."""
+    depth = 0
+    for k, c in enumerate(text):
+        if c in A.OPEN:
+            depth += 1
+        elif c in A.CLOSE:
+            depth -= 1
+        elif depth == 0 and (text.startswith(":=", k) or text.startswith(" where", k) or c == "|"):
+            text = text[:k]
+            break
+    text = text.strip()
+    return text if len(text) <= width else text[:width] + " …"
+
+
+def def_features(text, name):
+    """(features, unfoldable features) of a definition: what its header and term body
+    mention, minus itself. A tactic body (after `by`) and lemma names are left out."""
+    own = name.split(".")[-1].lower()
+    text = re.split(r"(?<![\w'.])by(?![\w'])", text, maxsplit=1)[0]
+    unfold = set()
+    feats = text_features(text, bound_names(text), unfold, lemma_names=False) - {own}
+    return sorted(feats), sorted(unfold & feats)
+
+
+def name_words(name):
+    """Words of an identifier: `vonMangoldt_noncoprime_sum` gives von, mangoldt, noncoprime, sum."""
+    out = set()
+    for part in re.split(r"[_.'₀-₉0-9]", name):
+        for w in _WORD.findall(part):
+            w = w.lower()
+            if len(w) >= 2 and w not in WORD_STOP:
+                out.add(w)
+    return out
+
+
+def normalize_statement(text):
+    """A draft statement as `search` stores one: the text after the theorem's name and
+    before `:=`. A bare proposition (no binders, no leading `:`) gets a leading `: `."""
+    s = " ".join(text.split())
+    m = re.match(r"(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*"
+                 r"(?:theorem|lemma|example)\s*([^\s:(\[{⦃]*)\s*", s)
+    if m:
+        s = s[m.end():]
+    j = A.statement_end(s, 0)
+    if j >= 0:
+        s = s[:j].strip()
+    if not s.startswith(("(", "{", "[", "⦃", ":")):
+        s = ": " + s
+    return s
+
+
+class Related:
+    """Ranks indexed theorems (or, with `defs=True`, definitions) by concept overlap."""
+
+    def __init__(self, index, kinds=("theorem", "refutation"), include_private=False, defs=False):
+        from array import array
+        if "defs" not in index:
+            raise SystemExit("this index predates `related`; rebuild it with `lemma_index.py build`")
+        self.index, self.mods, self.defs_mode = index, index["modules"], defs
+        self.by_key = defaultdict(list)
+        for d in index["defs"]:
+            self.by_key[d["name"].split(".")[-1].lower()].append(d)
+        self._closures = {}
+        if defs:
+            self.cands = [d for d in index["defs"] if include_private or not d["private"]]
+        else:
+            self.cands = [d for d in index["decls"] if (include_private or not d["private"])
+                          and (d["private"] or d.get("kind") in kinds)]
+        df = Counter()
+        for c in self.cands:
+            base = self._base(c)
+            df.update(set(base[0]) | set(base[1]))
+        n = len(self.cands)
+        self._df = df
+        self._rare = max(20, n // 100)  # a draft's name this rare may be looked up anywhere
+        self._idf = {f: math.log((n + 1) / (k + 1)) + 1.0 for f, k in df.items()}
+        self._idf_unseen = math.log(n + 1) + 1.0
+        self.words, wdf = [], Counter()
+        ids, weights = defaultdict(lambda: array("i")), defaultdict(lambda: array("d"))
+        self.l1 = []
+        for ci, c in enumerate(self.cands):
+            vec, concepts = self.vector(*self._base(c), self.lookup_in_module(c["module"]))
+            for f, w in vec.items():
+                ids[f].append(ci)
+                weights[f].append(w)
+            self.l1.append(sum(vec.values()))
+            ws = name_words(c["name"].split(".")[-1]) | {w for x in concepts for w in name_words(x)}
+            self.words.append(ws)
+            wdf.update(ws)
+        self.postings = {f: (ids[f], weights[f]) for f in ids}
+        self._widf = {w: math.log((n + 1) / (k + 1)) + 1.0 for w, k in wdf.items()}
+
+    def _base(self, c):
+        """(conclusion features, hypothesis features, unfoldable features) of a candidate."""
+        if self.defs_mode:
+            return c["feats"], [], c.get("unfold", [])
+        return tuple(c["feats"]) if len(c["feats"]) == 3 else (*c["feats"], [])
+
+    def idf(self, f):
+        return self._idf.get(f, self._idf_unseen)
+
+    def closure(self, mi):
+        if mi not in self._closures:
+            seen, todo = set(), list(self.mods[mi].get("imports", []))
+            while todo:
+                x = todo.pop()
+                if x not in seen:
+                    seen.add(x)
+                    todo.extend(self.mods[x].get("imports", []))
+            self._closures[mi] = seen
+        return self._closures[mi]
+
+    def lookup_in_module(self, mi):
+        """Definition lookup for a statement of module `mi`: its own file, then its imports."""
+        def look(key):
+            found = self.by_key.get(key)
+            if not found:
+                return None
+            for d in found:
+                if d["module"] == mi:
+                    return d
+            vis = self.closure(mi)
+            for d in found:
+                if d["module"] in vis:
+                    return d
+            return None
+        return look
+
+    def lookup_for_draft(self, file_defs=None, imports=()):
+        """Definition lookup for a draft: its own definitions, then the indexed modules it
+        imports, then a definition whose short name is unique in the index and rare in
+        its statements (a common name like `exp` is Mathlib's, whoever else defines it)."""
+        names = {m["name"]: i for i, m in enumerate(self.mods)}
+        vis = set()
+        for imp in imports:
+            if imp in names:
+                vis.add(names[imp])
+                vis |= self.closure(names[imp])
+
+        def look(key):
+            if file_defs and key in file_defs:
+                return file_defs[key]
+            found = self.by_key.get(key) or []
+            for d in found:
+                if d["module"] in vis:
+                    return d
+            return found[0] if len(found) == 1 and self._df.get(key, 0) <= self._rare else None
+        return look
+
+    def vector(self, concl, hyps, unfold, look):
+        """({feature: weight}, names of the unfolded definitions). Only `unfold` features
+        are looked up as definitions; the table MATHLIB_UNFOLD applies to all."""
+        roles = {f: ROLE_HYPOTHESIS for f in hyps}
+        roles.update({f: ROLE_CONCLUSION for f in concl})
+        frontier, seen, concepts = [(f, r, f in unfold) for f, r in roles.items()], set(), set()
+        for _ in range(UNFOLD_DEPTH):
+            nxt = []
+            for f, r, local in frontier:
+                d = look(f) if local else None
+                if d is not None:
+                    key = (d["name"], d.get("module"))
+                    body, inner = d["feats"], set(d.get("unfold", ()))
+                elif f in MATHLIB_UNFOLD:
+                    key, body, inner = ("mathlib", f), MATHLIB_UNFOLD[f], set()
+                else:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                if d is not None:
+                    concepts.add(d["name"].split(".")[-1])
+                for g in body:
+                    if r * UNFOLD_FACTOR > roles.get(g, 0.0):
+                        roles[g] = r * UNFOLD_FACTOR
+                        nxt.append((g, roles[g], g in inner))
+            frontier = nxt
+        return {f: r * self.idf(f) for f, r in roles.items()}, concepts
+
+    def rank(self, concl, hyps, unfold, look, name="", exclude=None, limit=10, min_score=0.0, keys=False,
+             bounded=True):
+        """[(score, candidate, shared features)] best first; the score is in [0, 1].
+        With `keys` the query is a handful of names, and the score is mostly how much
+        of their weight a candidate contains (Jaccard only breaks ties). When the query
+        is not `bounded`, finite-range certificates are scaled by RANGE_FACTOR."""
+        qv, concepts = self.vector(concl, hyps, unfold, look)
+        # Weighted Jaccard: shared weight / total weight. Features no indexed statement
+        # uses (typically the draft's own definition names, already unfolded above)
+        # cannot match; leaving them out of the total keeps scores comparable between
+        # drafts that do and do not define their own objects.
+        q1 = sum(w for f, w in qv.items() if f in self.postings)
+        mins = defaultdict(float)
+        for f, w in qv.items():
+            if f in self.postings:
+                ids, weights = self.postings[f]
+                for ci, cw in zip(ids, weights):
+                    mins[ci] += min(w, cw)
+        qwords = name_words(name) | {w for x in concepts for w in name_words(x)}
+        qw = {w: self._widf.get(w, self._idf_unseen) for w in qwords}
+        qwn = math.sqrt(sum(v * v for v in qw.values())) or 1.0
+        qshort = name.lower() if meaningful_name(name) else None
+        scored = []
+        for ci, shared in mins.items():
+            c = self.cands[ci]
+            if exclude and exclude(c):
+                continue
+            s = shared / ((q1 + self.l1[ci] - shared) or 1.0)
+            if keys:
+                s = 0.8 * shared / (q1 or 1.0) + 0.2 * s
+            if qw:
+                cws = self.words[ci]
+                cwn = math.sqrt(sum(self._widf[w] ** 2 for w in cws)) or 1.0
+                s = (1 - WORD_SHARE) * s + WORD_SHARE * sum(qw[w] * self._widf[w] for w in qw if w in cws) / (qwn * cwn)
+            same = qshort is not None and c["name"].split(".")[-1].lower() == qshort
+            if same:
+                s += SAME_NAME_BONUS * (1 - s)
+            if not bounded and c.get("ranges"):
+                s *= RANGE_FACTOR
+            if s >= min_score:
+                scored.append((s, ci, same))
+        scored.sort(key=lambda t: (-t[0], self.cands[t[1]]["name"]))
+        out = []
+        for s, ci, same in scored[:limit]:
+            c = self.cands[ci]
+            cv, _ = self.vector(*self._base(c), self.lookup_in_module(c["module"]))
+            shared = sorted((f for f in qv if f in cv), key=lambda f: -qv[f] * cv[f])[:8]
+            out.append((round(s, 3), c, (["same name"] if same else []) + shared))
+        return out
+
+
+def meaningful_name(short):
+    """Whether two declarations sharing this short name is worth a bonus."""
+    words = name_words(short) - GENERIC_NAMES
+    return bool(words) and (len(words) >= 2 or len(short) >= 8)
+
+
+def find_decl(index, name, defs=False):
+    """The declaration (or definition) with this full name, or the only one whose full
+    name ends with `.name`."""
+    pool = index["defs"] if defs else index["decls"]
+    exact = [d for d in pool if d["name"] == name]
+    if exact:
+        return exact[0]
+    tail = [d for d in pool if d["name"].endswith("." + name)]
+    return tail[0] if len(tail) == 1 else None
+
+
+def related(index, statement=None, name=None, path=None, keys=None, defs=False, limit=10,
+            min_score=0.0, exclude=None, include_private=False, kinds=("theorem", "refutation")):
+    """Related results for one query. Returns a list of groups
+    {"query": label, "line": line or None, "kind": theorem|def, "hits": [(score, record, shared)]}.
+    A file gives one group per public theorem, and with `defs` one per definition too."""
+    excl_re = re.compile(exclude) if exclude else None
+    engines = {}
+
+    def engine(want_defs):
+        if want_defs not in engines:
+            engines[want_defs] = Related(index, kinds=kinds, include_private=include_private, defs=want_defs)
+        return engines[want_defs]
+
+    def excluder(skip=None, skip_modules=()):
+        def ex(c):
+            if skip is not None and c is skip:
+                return True
+            m = index["modules"][c["module"]]
+            return m["name"] in skip_modules or bool(excl_re and excl_re.search(m["name"]))
+        return ex
+
+    if path is not None:
+        p = Path(path)
+        src = p.read_text(encoding="utf-8", errors="replace")
+        ds, _, dfs = scan_module_defs(p.stem, src)
+        imports = IMPORT.findall(A.strip_comments(src))
+        here = p.resolve().as_posix()
+        own = {m["name"] for m in index["modules"] if here.endswith("/" + m["path"])}
+        file_defs = {}
+        for d in dfs:
+            feats, unfold = def_features(d["text"], d["name"])
+            file_defs[d["name"].split(".")[-1].lower()] = {"name": d["name"], "feats": feats, "unfold": unfold}
+        groups = []
+        for d in ds:
+            if d["private"] and not include_private:
+                continue
+            e = engine(False)
+            fc, fh, fu = statement_features(d["statement"])
+            hits = e.rank(fc, fh, fu, e.lookup_for_draft(file_defs, imports), name=d["name"].split(".")[-1],
+                          exclude=excluder(skip_modules=own), limit=limit, min_score=min_score,
+                          bounded=bool(bounded_ranges(d["statement"])))
+            groups.append({"query": d["name"], "line": d["line"], "kind": "theorem", "hits": hits})
+        if defs:
+            for d in dfs:
+                if d["private"] and not include_private:
+                    continue
+                e = engine(True)
+                fd = file_defs[d["name"].split(".")[-1].lower()]
+                hits = e.rank(fd["feats"], [], fd["unfold"], e.lookup_for_draft(file_defs, imports),
+                              name=d["name"].split(".")[-1], exclude=excluder(skip_modules=own),
+                              limit=limit, min_score=min_score)
+                groups.append({"query": d["name"], "line": d["line"], "kind": "def", "hits": hits})
+        return groups
+    e = engine(defs)
+    if name is not None:
+        target = find_decl(index, name, defs=defs)
+        if target is None:
+            raise SystemExit(f"no {'definition' if defs else 'theorem'} named {name} in the index "
+                             "(give the full name, or a suffix that is unique)")
+        hits = e.rank(*e._base(target), e.lookup_in_module(target["module"]), name=target["name"].split(".")[-1],
+                      exclude=excluder(skip=target), limit=limit, min_score=min_score,
+                      bounded=bool(target.get("ranges")))
+        return [{"query": target["name"], "line": target["line"], "kind": "def" if defs else "theorem", "hits": hits}]
+    if statement is not None:
+        stmt = normalize_statement(statement)
+        fc, fh, fu = statement_features(stmt)
+        label, bounded = statement, bool(bounded_ranges(stmt))
+    else:
+        fc, label = sorted(text_features(" ".join(keys or []))), " ".join(keys or [])
+        fh, fu, bounded = [], fc, True  # the user named these keys: look each one up
+    hits = e.rank(fc, fh, fu, e.lookup_for_draft(), exclude=excluder(), limit=limit, min_score=min_score,
+                  keys=statement is None, bounded=bounded)
+    return [{"query": label, "line": None, "kind": "def" if defs else "theorem", "hits": hits}]
+
+
+def related_record(index, score, c, shared):
+    """One `related` hit as JSON."""
+    m = index["modules"][c["module"]]
+    return {"score": score, "name": c["name"], "module": m["name"], "line": c["line"],
+            "kind": c.get("kind", "private" if c["private"] else "theorem"),
+            "statement": c.get("signature", c.get("statement")), "shared": shared,
+            "permalink": permalink(index, m, c["line"])}
+
+
+def describe_related(index, score, c, shared, width=200):
+    m = index["modules"][c["module"]]
+    if "signature" in c:
+        kind, stmt = c["kind"], c["signature"]
+    else:
+        kind, stmt = ("private" if c["private"] else c.get("kind", "theorem")), c["statement"]
+    tags = [kind] + c.get("tags", []) + (["demo"] if m["name"].split(".")[0] == "Examples" else [])
+    if c.get("ranges"):
+        tags.append("range " + ", ".join(f"{v} ∈ [{lo}, {hi}]" for v, lo, hi in c["ranges"]))
+    stmt = stmt if len(stmt) <= width else stmt[:width] + " …"
+    return (f"{score:.2f}  {c['name']}  [{'; '.join(tags)}]\n"
+            f"      import {m['name']}\n"
+            f"      {stmt}\n"
+            f"      shared: {', '.join(shared) if shared else '-'}\n"
+            f"      {permalink(index, m, c['line'])}")
+
+
+# ---------------------------------------------------------------------------
 # Command line
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    b = sub.add_parser("build", help="index a goldbach-proofs checkout")
+    b = sub.add_parser("build", help="index a goldbach-proofs or toolkit checkout")
     b.add_argument("root")
     b.add_argument("--out", default="lemma-index.json.gz")
     b.add_argument("--commit", help="commit to use in permalinks (default: read from .git)")
+    b.add_argument("--include", default="auto",
+                   help="modules to index: auto (detect from the checkout), desk (Conjectures., Main, New.), "
+                        "toolkit (GoldbachCircleToolkit., TwistedPrimeSumGRH., Examples, Examples.), or "
+                        "comma-separated roots where `Foo.` is a prefix and `Bar` an exact module")
+    b.add_argument("--repo-url", help="repository URL for permalinks (default: from the profile)")
     s = sub.add_parser("search", help="find lemmas")
     s.add_argument("index")
     s.add_argument("--uses", nargs="+", default=[], metavar="NAME",
@@ -609,6 +1246,22 @@ def main(argv=None):
     s.add_argument("--private", action="store_true", help="also list private lemmas (not importable)")
     s.add_argument("--limit", type=int, default=10)
     s.add_argument("--json", action="store_true")
+    r = sub.add_parser("related", help="existing results that use the same concepts as a draft")
+    r.add_argument("index")
+    q = r.add_mutually_exclusive_group(required=True)
+    q.add_argument("--statement", help="a draft statement: binders and type, or a bare proposition")
+    q.add_argument("--name", help="an indexed theorem (full name or unique suffix); lists its neighbours")
+    q.add_argument("--file", help="a draft Lean file; every public theorem in it is a query")
+    q.add_argument("--keys", nargs="+", metavar="NAME", help="a few key constants, e.g. ramanujanSum totient")
+    r.add_argument("--defs", action="store_true",
+                   help="rank definitions instead of theorems (with --file: also compare the draft's definitions)")
+    r.add_argument("--kinds", default="theorem,refutation",
+                   help=f"comma-separated subset of {','.join(KINDS)} (default theorem,refutation)")
+    r.add_argument("--private", action="store_true", help="also rank private lemmas")
+    r.add_argument("--exclude", metavar="REGEX", help="skip modules whose name matches")
+    r.add_argument("--limit", type=int, help="hits per query (default 10; 3 with --file)")
+    r.add_argument("--min-score", type=float, help="hide hits below this score (default 0; 0.45 with --file)")
+    r.add_argument("--json", action="store_true")
     c = sub.add_parser("canonical", help="every copy of one statement")
     c.add_argument("index")
     g = c.add_mutually_exclusive_group(required=True)
@@ -622,14 +1275,48 @@ def main(argv=None):
     if args.cmd == "build":
         root = Path(args.root)
         if not (root / "lean").is_dir():
-            raise SystemExit(f"{root} has no lean/ directory; pass a goldbach-proofs checkout")
-        index = build(root, commit=args.commit)
+            raise SystemExit(f"{root} has no lean/ directory; pass a goldbach-proofs or toolkit checkout")
+        profile, include = resolve_include(args.include, root)
+        index = build(root, include=include, commit=args.commit, profile=profile, repo_url=args.repo_url)
         save(index, args.out)
         pub = sum(1 for d in index["decls"] if not d["private"])
-        print(f"indexed {len(index['modules'])} modules, {pub} public and "
-              f"{len(index['decls']) - pub} private theorems at {index['commit']} into {args.out}")
+        print(f"indexed {len(index['modules'])} modules ({profile}: {', '.join(include)}), {pub} public and "
+              f"{len(index['decls']) - pub} private theorems, {len(index['defs'])} definitions "
+              f"at {index['commit']} into {args.out}")
         return 0
     index = load(args.index)
+    if args.cmd == "related":
+        kinds = tuple(k.strip() for k in args.kinds.split(",") if k.strip())
+        bad = set(kinds) - set(KINDS)
+        if bad:
+            raise SystemExit(f"unknown kinds: {', '.join(sorted(bad))}")
+        is_file = args.file is not None
+        limit = args.limit if args.limit is not None else (3 if is_file else 10)
+        min_score = args.min_score if args.min_score is not None else (0.45 if is_file else 0.0)
+        if is_file and not Path(args.file).is_file():
+            raise SystemExit(f"{args.file}: no such file")
+        groups = related(index, statement=args.statement, name=args.name, path=args.file, keys=args.keys,
+                         defs=args.defs, limit=limit, min_score=min_score, exclude=args.exclude,
+                         include_private=args.private, kinds=kinds)
+        if args.json:
+            print(json.dumps([{**g, "hits": [related_record(index, *h) for h in g["hits"]]} for g in groups],
+                             ensure_ascii=False, indent=1))
+            return 0
+        if is_file:
+            groups.sort(key=lambda g: -(g["hits"][0][0] if g["hits"] else 0))
+            flagged = [g for g in groups if g["hits"]]
+            print(f"{len(flagged)} of {len(groups)} draft declarations have a related result scoring "
+                  f"≥ {min_score:g} (index at {index.get('commit')})")
+            for g in flagged:
+                print(f"\n== {g['kind']} {g['query']} (line {g['line']})")
+                for s, c, sh in g["hits"]:
+                    print("  " + describe_related(index, s, c, sh))
+            return 0
+        for g in groups:
+            print(f"{len(g['hits'])} related {'definitions' if g['kind'] == 'def' else 'results'} for {g['query']}")
+            for s, c, sh in g["hits"]:
+                print("\n" + describe_related(index, s, c, sh))
+        return 0
     if args.cmd == "search":
         kinds = tuple(k.strip() for k in args.kinds.split(",") if k.strip())
         bad = set(kinds) - set(KINDS)

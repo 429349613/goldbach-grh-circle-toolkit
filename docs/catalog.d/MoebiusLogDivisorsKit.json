@@ -1,0 +1,19 @@
+{
+  "id": "MoebiusLogDivisorsKit",
+  "kind": "lean",
+  "stage": "sieve-linnik",
+  "summary": "对数加权的莫比乌斯约数和等于冯·曼戈尔特函数，并可按任意阈值分解；阈值小于最小素因子时，短和等于 log n",
+  "path": "lean/GoldbachCircleToolkit/MoebiusLogDivisorsKit.lean",
+  "symbols": [
+    "GoldbachCircleToolkit.MoebiusLogDivisors.full_moebius_weight",
+    "GoldbachCircleToolkit.MoebiusLogDivisors.long_moebius_eq_full_sub_short",
+    "GoldbachCircleToolkit.MoebiusLogDivisors.signed_long_rough"
+  ],
+  "import": "GoldbachCircleToolkit.MoebiusLogDivisorsKit",
+  "imports": [
+    "Mathlib"
+  ],
+  "references": [
+    "docs/attribution.d/MoebiusLogDivisorsKit.md"
+  ]
+}
