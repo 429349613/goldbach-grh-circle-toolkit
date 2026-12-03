@@ -1,0 +1,11 @@
+{
+  "id": "alphabet_cover",
+  "kind": "cli",
+  "stage": "combinatorics",
+  "summary": "按指定的整数边际次数构造定长互异字母集合，以重数压缩输出，无需逐个枚举盒子。",
+  "path": "scripts/alphabet_cover.py",
+  "argv": ["python", "scripts/alphabet_cover.py", "--help"],
+  "requires": "Python 3.10+ standard library",
+  "output": "JSON with the total box count and distinct alphabets with integer multiplicities.",
+  "references": ["docs/attribution.d/AlphabetCover.md"]
+}
