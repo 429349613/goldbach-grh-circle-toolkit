@@ -71,6 +71,19 @@ class TestStatements(unittest.TestCase):
         (name, stmt), = A.statements_in_file(src)
         self.assertIn("∑'", stmt)
 
+    def test_term_mode_proof_does_not_swallow_next_declaration(self):
+        src = ("theorem ok_one : (1 : ℕ) = 1 := rfl\n\n"
+               "theorem vac : ∀ n : ℕ, 10 ≤ n → n ≤ 5 → n = 7 := by omega\n")
+        stmts = dict(A.statements_in_file(src))
+        self.assertEqual(stmts["ok_one"].strip(), ": (1 : ℕ) = 1")
+        self.assertNotIn("vac", stmts["ok_one"])
+
+    def test_attributes_and_modifiers_on_the_declaration_line(self):
+        src = ("@[simp] theorem v1 : ∀ n : ℕ, 10 ≤ n → n ≤ 5 → n = 7 := by omega\n\n"
+               "@[simp, norm_cast] protected lemma v2 : (1 : ℕ) = 1 := rfl\n\n"
+               "private nonrec theorem v3 : (2 : ℕ) = 2 := rfl\n")
+        self.assertEqual([n for n, _ in A.statements_in_file(src)], ["v1", "v2", "v3"])
+
     def test_fun_binders_are_not_quantified(self):
         s = ("have x3 : ℕ → (ℕ → ℝ) → ℝ → ℂ := fun (x3 : ℕ) (x4 : ℕ → ℝ) (x5 : ℝ) => (x4 x3 : ℂ); "
              "(∫ (t : ℝ) in (0 : ℝ)..(1 : ℝ), ‖x3 1 (fun n => n) t‖ ^ 2) ≤ 1 → True")

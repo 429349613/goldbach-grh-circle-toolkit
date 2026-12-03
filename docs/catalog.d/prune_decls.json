@@ -1,0 +1,24 @@
+{
+  "id": "prune_decls",
+  "kind": "cli",
+  "stage": "assemble",
+  "summary": "声明级死代码裁剪：编译单文件后由 Lean 给出每个声明的源码范围与用到的常量，只保留根定理可达的声明块（连带悬空的 open/set_option ... in 前缀），再重编并核对根定理类型哈希与公理不变；用于把内联了整套工具包的交付文件压进 2 MiB",
+  "path": "scripts/prune_decls.py",
+  "argv": [
+    "python",
+    "scripts/prune_decls.py",
+    "work/Delivery.lean",
+    "--root",
+    "Conjectures.Cuts.TaskXXXX",
+    "--project",
+    "<goldbach-proofs>/lean",
+    "-o",
+    "work/Delivery.pruned.lean"
+  ],
+  "requires": "goldbach-proofs 的 lean/ 工程（已构建 .lake）；文件中 import 的社区模块需已构建，或用 -L 指向其 olean 目录",
+  "output": "pruned .lean via -o; kept-block count, byte sizes and per-root check on stdout",
+  "references": [
+    "docs/attribution.d/prune_decls.md",
+    "tests/test_prune_decls.py"
+  ]
+}
