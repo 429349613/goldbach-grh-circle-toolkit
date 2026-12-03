@@ -106,6 +106,30 @@ class AssembleTest(unittest.TestCase):
         self.assertIn("def plainDef : Nat := 3", merged)
         self.assertEqual(merged.count("import Mathlib"), 1)
 
+    def test_every_import_precedes_the_base_header_comments(self) -> None:
+        """Upstream local_check_proof ends the import header at the first non-import line."""
+        base = ("/-\nCopyright (c) 2026 Example\n-/\n\nimport Mathlib\n\n/-! # Base kit\nHelpers. -/\n\n"
+                "theorem base_fact : (1 : Nat) = 1 := rfl\n")
+        layer = "import Mathlib.Tactic.Ring\n\ntheorem top_fact (a b : Nat) : a + b = b + a := by ring\n"
+        lines = assemble(base, [layer]).splitlines()
+        self.assertEqual(lines[:2], ["import Mathlib", "import Mathlib.Tactic.Ring"])
+        self.assertFalse([ln for ln in lines[2:] if ln.startswith("import")])
+        for kept in ("Copyright (c) 2026 Example", "/-! # Base kit", "theorem base_fact : (1 : Nat) = 1 := rfl"):
+            self.assertIn(kept, lines)
+
+    def test_inlined_module_is_recognised_from_absolute_and_relative_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "lean" / "work"
+            work.mkdir(parents=True)
+            (work / "MyBase.lean").write_text("import Mathlib\n\ndef baseDef : Nat := 0\n", encoding="utf-8")
+            (work / "MyProof.lean").write_text("import MyBase\n\ndef top : Nat := baseDef\n", encoding="utf-8")
+            for cwd, base, layer in ((work, "MyBase.lean", "MyProof.lean"),
+                                     (REPO_ROOT, str(work / "MyBase.lean"), str(work / "MyProof.lean"))):
+                out = Path(tmp) / "out.lean"
+                subprocess.run([sys.executable, str(SCRIPT), "--base", base, "--layers", layer, "--out", str(out)],
+                               cwd=cwd, check=True, capture_output=True)
+                self.assertNotIn("import MyBase", out.read_text(encoding="utf-8"))
+
     def test_real_repository_modules_keep_every_import_at_the_top(self) -> None:
         base_path = REPO_ROOT / "lean" / "GoldbachCircleToolkit" / "GreedyHittingSet.lean"
         layer_path = REPO_ROOT / "lean" / "GoldbachCircleToolkit" / "AnalyticTricksKit.lean"

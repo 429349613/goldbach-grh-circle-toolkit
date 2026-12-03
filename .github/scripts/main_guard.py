@@ -42,7 +42,7 @@ HANDOFF_LEAN_PREFIXES = (
 # and zero compile-time meta-execution / IO primitives.
 FORBIDDEN_LEAN_RE = re.compile(
     r"\b(sorry|admit|native_decide|sorryAx|ofReduceBool|trustCompiler)\b"
-    r"|\b(axiom|unsafe|implemented_by|extern)\b"
+    r"|\b(axiom|unsafe|implemented_by|extern|native|bv_decide)\b"  # `decide +native`, as upstream
     r"|\b(run_cmd|builtin_initialize|initialize)\b"
     r"|#eval\b"
     r"|\bIO\.(Process|FS|getEnv)\b",

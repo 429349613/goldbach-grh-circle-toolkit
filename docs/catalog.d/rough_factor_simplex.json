@@ -1,0 +1,11 @@
+{
+  "id": "rough_factor_simplex",
+  "kind": "cli",
+  "stage": "sieve-linnik",
+  "summary": "用有理数包围排序三因子区域的倒数体积，并精确积分有限盒内的多因子短除数交替矩。",
+  "path": "scripts/rough_factor_simplex.py",
+  "argv": ["python", "scripts/rough_factor_simplex.py", "--help"],
+  "requires": "Python 3.10+ standard library",
+  "output": "JSON with rational lower/upper endpoints or exact signed moments.",
+  "references": ["docs/attribution.d/RoughFactorSimplex.md"]
+}

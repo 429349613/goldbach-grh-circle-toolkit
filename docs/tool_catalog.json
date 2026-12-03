@@ -1576,6 +1576,19 @@
         "lean/GoldbachCircleToolkit/RamareParityIdentityKit.lean",
         "scripts/route_barriers.py"
       ]
+    },
+    {
+      "id": "windows_env_probe",
+      "kind": "cli",
+      "stage": "discover",
+      "summary": "只读探测 Windows/沙箱上的 Lean/gh 环境：PATH、ELAN_HOME 与 XDG 缓存/状态目录、TEMP 可写性、代码页，输出 JSON 修复建议",
+      "path": "scripts/windows_env_probe.py",
+      "argv": [
+        "python",
+        "scripts/windows_env_probe.py"
+      ],
+      "requires": "Python 3.10+（仅标准库，不联网）",
+      "output": "JSON object on stdout; exit 0 when usable, 1 when a fix is required"
     }
   ]
 }

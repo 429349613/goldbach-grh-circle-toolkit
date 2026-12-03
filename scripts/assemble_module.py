@@ -75,6 +75,21 @@ def module_name_from_path(path: Path) -> str:
     return path.stem
 
 
+def local_module_names(paths: list[Path]) -> set[str]:
+    """Every name under which the inlined files may be imported.
+
+    The module name depends on the `-R` root the file was compiled with, which the
+    path alone does not tell (`lean/work/MyBase.lean` is `MyBase` under
+    `compile_fast`'s default root but `work.MyBase` under `lean/`). Every dotted
+    suffix of the resolved path counts, so relative and absolute paths agree.
+    """
+    names = set()
+    for path in paths:
+        parts = path.resolve().with_suffix("").parts
+        names.update(".".join(parts[i:]) for i in range(1, len(parts)))
+    return names
+
+
 def assemble(
     base_text: str,
     layer_texts: list[str],
@@ -83,11 +98,12 @@ def assemble(
 ) -> str:
     """Assemble one base file, zero or more layer files and an optional footer.
 
-    The base keeps its own header (comments + imports). Imports declared only by
-    layers are hoisted, in first-seen order, to the end of the base header so the
-    merged file stays valid Lean -- except imports of modules that are themselves
-    being inlined (those would duplicate declarations). Layer bodies keep their
-    original order.
+    The base keeps its own header. All imports come first: the base's, then imports
+    declared only by layers, hoisted in first-seen order -- except imports of modules
+    that are themselves being inlined (those would duplicate declarations). The base's
+    header comments (copyright, module docstring) follow the imports, because upstream
+    `local_check_proof` ends the import header at the first non-import line and refuses
+    any later `import`. Layer bodies keep their original order.
     """
     inlined = local_modules or set()
     base = normalize_lf(base_text)
@@ -108,8 +124,11 @@ def assemble(
             hoisted.append(imp)
         body_chunks.append("\n".join(layer.splitlines()[layer_start:]).strip("\n"))
 
-    header = base_lines[:body_start] + hoisted
-    chunks = ["\n".join(header).strip("\n")] + [chunk for chunk in body_chunks if chunk]
+    # ponytail: a block-comment line spelled exactly like a base import would move up too
+    base_import_set = set(base_imports)
+    comments = "\n".join(ln for ln in base_lines[:body_start]
+                         if " ".join(ln.split()) not in base_import_set).strip("\n")
+    chunks = ["\n".join(base_imports + hoisted), comments] + [chunk for chunk in body_chunks if chunk]
     if footer_text is not None:
         chunks.append(normalize_lf(footer_text).strip("\n"))
     return "\n\n".join(chunk for chunk in chunks if chunk) + "\n"
@@ -142,7 +161,7 @@ def main() -> int:
         args.base.read_text(encoding="utf-8"),
         [layer.read_text(encoding="utf-8") for layer in args.layers],
         args.footer.read_text(encoding="utf-8") if args.footer else None,
-        local_modules={module_name_from_path(path) for path in all_paths},
+        local_modules=local_module_names(all_paths),
     )
     raw = merged.encode("utf-8")
 

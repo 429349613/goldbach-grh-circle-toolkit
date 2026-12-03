@@ -1,0 +1,21 @@
+{
+  "id": "premise_probe",
+  "kind": "cli",
+  "stage": "discover",
+  "summary": "领取前把可领任务还原为其冻结 Lean 命题：解析已合并切题证明里的 child 摘要与前提假设并按摘要对齐任务，可选把还原出的命题喂给 omega/linarith/norm_num/simp 战术组判定是否可平凡证出",
+  "path": "scripts/premise_probe.py",
+  "argv": [
+    "python",
+    "scripts/premise_probe.py",
+    "--repo",
+    "UPSTREAM",
+    "--tasks",
+    "tasks.json",
+    "--probe"
+  ],
+  "requires": "Python 3.10+；--probe 需要已构建的 Lean 4.36.0 项目（默认 lake env lean，可用 --lean-cmd 覆盖）",
+  "output": "stdout 上的 JSON（匹配/歧义/未匹配统计与逐条命题，probe 模式含 closed_tasks）",
+  "references": [
+    "docs/attribution.d/premise_probe.md"
+  ]
+}

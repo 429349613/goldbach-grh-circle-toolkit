@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from verify_full_mathlib import read_audit_output
+from verify_full_mathlib import read_audit_output, stub_axioms
 
 
 class AxiomReportTest(unittest.TestCase):
@@ -37,3 +37,13 @@ class AxiomReportTest(unittest.TestCase):
         self.assertEqual(self.reports(
             ("_verify_Example.lean", 4, "'helper' does not depend on any axioms"),
         ), [])
+
+
+class StubAxiomsTest(unittest.TestCase):
+    def test_stub_axioms_are_the_names_the_stub_declares(self):
+        names = stub_axioms()
+        for expected in ("riemannHypothesis", "LFunction_eq_zero_re", "New.grh", "New.zeros_on_line"):
+            self.assertIn(expected, names)
+        self.assertNotIn("grh", names)  # declared inside `namespace New`
+        self.assertNotIn("propext", names)
+

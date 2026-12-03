@@ -1,0 +1,22 @@
+{
+  "id": "lemma_index_related",
+  "kind": "cli",
+  "stage": "discover",
+  "summary": "概念级查重：给出草稿陈述、定理名、草稿 Lean 文件或几个关键名，按所用定义与 Mathlib 常量的重合度（稀有常量与结论加权、局部定义两层展开、结论形状）排出工具库中已有的相关定理，列出名称、模块、导入行与陈述；认领 #175 候选或提交新 kit 前先跑",
+  "path": "scripts/lemma_index.py",
+  "argv": [
+    "python",
+    "scripts/lemma_index.py",
+    "related",
+    "toolkit-index.json.gz",
+    "--keys",
+    "vonMangoldt",
+    "primeFactors"
+  ],
+  "requires": "Python 3.9+; 先运行 python scripts/lemma_index.py build . --out toolkit-index.json.gz 为本仓建索引（约 1 秒）",
+  "output": "ranked related results with score, import line, statement, shared constants and permalink; --file groups them per draft declaration; --json for machines",
+  "references": [
+    "docs/LEMMA_INDEX.md",
+    "docs/attribution.d/lemma_index_related.md"
+  ]
+}

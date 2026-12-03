@@ -23,6 +23,23 @@ from pathlib import Path
 from lean_project import find_exe, lake_lean_path, project_env
 
 
+def stub_axioms() -> set[str]:
+    """Names `build_grh_stub.py` declares as axioms (upstream proves them as theorems)."""
+    from build_grh_stub import STUB_MODULES
+
+    names: set[str] = set()
+    for _, src in STUB_MODULES:
+        ns = ""
+        for line in src.splitlines():
+            if m := re.match(r"namespace (\S+)", line):
+                ns = m.group(1) + "."
+            elif line.startswith("end "):
+                ns = ""
+            elif m := re.match(r"axiom (\S+)", line):
+                names.add(ns + m.group(1))
+    return names
+
+
 def read_audit_output(output: str, source: Path, audit_line: int) -> list[tuple[str, set[str]]]:
     """Display Lean diagnostics and collect reports from the appended command."""
     reports = []
@@ -112,6 +129,9 @@ def main() -> int:
         return res.returncode
 
     allowed = {a.strip() for a in args.allowed_axioms.split(",") if a.strip()}
+    if args.stub_dir is not None:
+        # the scratch stub states upstream's GRH theorems as axioms; they are not escapes
+        allowed |= stub_axioms()
     if len(reports) != 1:
         print(f"ERROR: Expected one axiom report for {args.theorem}, got {len(reports)}. "
               "Use the fully qualified declaration name.", file=sys.stderr)
