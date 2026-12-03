@@ -48,6 +48,22 @@ class SimplexCertificates(unittest.TestCase):
                          [F(100056137,4320000000), F(-147359959163,36288000000000),
                           F(3125845864792597,489888000000000000)])
 
+    def test_six_factor_positive_part_budget(self):
+        moments = self.cli("moments", 6, "1/20", "1/3", 1, 3, 5)
+        scale = F(6**6, math.factorial(6))
+        j1, j3, j5 = (scale * moments[str(d)] for d in (1, 3, 5))
+        m = F(7603650994405651, 597196800000000000)
+        u = F(4219943863, 4320000000)
+        v = F(7782350390393197, 38707200000000000)
+        w = F(7337639421562403, 33443020800000000)
+        self.assertGreater(min(u, v, w), 0)
+        self.assertGreater(m, F(1273, 100000))
+        # Match the constant term and each of A, B, C in the affine identity.
+        self.assertEqual((0, j1 - 1, j3 - F(33,25), j5 - F(173,125)),
+                         (m + 3*u - 7*(v+w), -u,
+                          -u - F(8,9)*v - F(96,125)*w,
+                          -u - F(80,81)*v - F(576,625)*w))
+
     def test_invalid_cutoffs_and_empty_slices(self):
         self.cli("triple", "0", code=2)
         self.cli("triple", "1/5", "--terms", -1, code=2)

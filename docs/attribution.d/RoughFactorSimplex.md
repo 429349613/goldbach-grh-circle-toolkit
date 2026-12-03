@@ -28,4 +28,31 @@ python scripts/rough_factor_simplex.py moments 6 1/20 1/3 1 3 5
 
 The test suite compares this box with three exact reference values and checks the two-factor case independently using $K_j(t,1-t)=1-|1-2t|^j$.
 
+## A six-factor obstruction for a three-moment model
+
+The short-divisor moments also give an exact exclusion certificate for a class of weights. Write $F=A K_1+B K_3+C K_5$. On the six-factor box $1/20\le t_i\le1/3$, define the positive contribution
+
+$$W=\int_D \frac{\max(F(t),0)}{6!\prod_i t_i}\,dt.$$
+
+Consider the linear budget $S=A+(33/25)B+(173/125)C$. Suppose the input coefficients satisfy the three constraints
+
+$$P=A+B+C\le3,\qquad H=(8/9)B+(80/81)C\le-7,\qquad H'=(96/125)B+(576/625)C\le-7.$$
+
+These are explicit hypotheses on the model. Under them $W-S>0.01273$ for **every** real choice of the three coefficients. In particular, counting just this positive contribution already exceeds the budget. The result concerns a model that charges positive contributions separately; it does not bound signed cancellation among arithmetic factor layers.
+
+To verify it, run the six-factor example above and multiply each moment by $6^6/6!$ to obtain $J_1,J_3,J_5$. By AM–GM, $\prod t_i\le6^{-6}$, hence $W\ge J_1 A+J_3 B+J_5 C$ even if $F$ takes both signs. The linear difference has the exact certificate
+
+$$J_1 A+J_3 B+J_5 C-S=m+u(3-P)+v(-7-H)+w(-7-H'),$$
+
+where
+
+```text
+m = 7603650994405651 / 597196800000000000
+u = 4219943863 / 4320000000
+v = 7782350390393197 / 38707200000000000
+w = 7337639421562403 / 33443020800000000
+```
+
+The test checks all four affine coefficients against the computed integrals. Positivity of the three multipliers and $m>1273/100000$ complete the argument.
+
 Adapted by @429349613 from the team's rough-triple work on ordered reciprocal volumes and six-factor short-divisor weights. This contribution parameterizes the cutoffs, number of factors and moment degrees. The series expansion and simplex slicing are classical. Implementation and documentation prepared using OpenAI GPT-6 in Codex; Apache-2.0.
