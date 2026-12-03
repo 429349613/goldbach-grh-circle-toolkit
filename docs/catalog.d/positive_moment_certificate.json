@@ -1,0 +1,11 @@
+{
+  "id": "positive_moment_certificate",
+  "kind": "cli",
+  "stage": "verify",
+  "summary": "用精确有理数验证二列谱矩的区间下界，以及指定正部矩阵的自伴完成。",
+  "path": "scripts/positive_moment_certificate.py",
+  "argv": ["python", "scripts/positive_moment_certificate.py", "--help"],
+  "requires": "Python 3.10+ standard library",
+  "output": "JSON certificate; exit 0 if certified, 1 if inconclusive, 2 for invalid input.",
+  "references": ["docs/attribution.d/PositiveMomentCertificate.md"]
+}
